@@ -51,8 +51,13 @@ button{font:600 16px var(--body);border-radius:8px;min-height:48px;padding:0 20p
 .verdict p{margin:0}
 .v-red{background:var(--gap-bg);color:var(--gap)}
 .v-amber{background:var(--maybe-bg);color:var(--maybe)}
-.v-green{background:var(--ok-bg);color:var(--ok)}
-.v-red p,.v-amber p,.v-green p{color:var(--ink)}
+.v-confirm,.v-unknown{background:var(--surface);color:var(--ink);border:2px solid var(--focus)}
+.v-red p,.v-amber p{color:var(--ink)}
+.quote{border-left:3px solid var(--line);padding-left:10px;color:var(--ink-soft);font-size:14px;overflow-wrap:anywhere}
+.panel{border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:16px 0;background:var(--surface)}
+.panel h3{font-size:16px}
+.panel ol,.panel ul{margin:0;padding-left:20px}
+.panel li{margin-bottom:6px}
 .finding{border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:14px 16px;margin-bottom:10px;background:var(--surface)}
 .finding h3{font-size:16px;margin:0 0 4px;display:flex;gap:8px;align-items:baseline}
 .finding p{margin:0 0 6px;color:var(--ink)}
@@ -74,7 +79,7 @@ footer{margin-top:40px;font-size:13px;color:var(--ink-soft)}
 <main>
   <a class="brand" href="./">NEXTSHORE</a>
   <h1>Before you pay anyone for a job abroad, check here.</h1>
-  <p class="lede">Free. We check the employer and the agent against official government lists and flag illegal fees and visa tricks. It takes a minute.</p>
+  <p class="lede">Free. We look up the employer and the agent on official government lists, and flag illegal fees and visa tricks. It takes a minute.</p>
   <ul class="trust" aria-label="What we check against">
     <li>UK Home Office sponsor register</li>
     <li>Netherlands IND sponsor register</li>
@@ -127,7 +132,7 @@ footer{margin-top:40px;font-size:13px;color:var(--ink-soft)}
     <fieldset>
       <legend>Money and visa</legend>
       <div class="row two">
-        <div><label for="fee">Total they've asked you to pay, in ₹ <span class="hint">0 if nothing</span></label><input type="number" id="fee" min="0" inputmode="numeric"></div>
+        <div><label for="fee">Total they've asked you to pay, in ₹ <span class="hint">enter 0 if nothing</span></label><input type="number" id="fee" min="0" inputmode="numeric"></div>
         <div><label for="visaType">Visa they will arrange</label>
           <select id="visaType"><option value="unknown">Don't know</option><option value="work">Work / employment visa</option><option value="visit">Visit or tourist visa</option></select></div>
       </div>
@@ -144,18 +149,18 @@ footer{margin-top:40px;font-size:13px;color:var(--ink-soft)}
     </fieldset>
 
     <fieldset>
-      <label for="text">Paste their message or offer letter <span class="hint">optional · we look for phone numbers, emails, fees and warning words</span></label>
+      <label for="text">Paste their message or offer letter <span class="hint">optional · we look for phone numbers, emails, fees and warning words in English, and can miss things</span></label>
       <textarea id="text"></textarea>
     </fieldset>
 
     <button class="primary" type="submit" id="go">Check this offer</button>
-    <p class="small" style="margin:12px 0 0">The check runs on your device. We don't store or send what you type.</p>
+    <p class="small" style="margin:12px 0 0">The check runs on your device and we don't store what you type. To find an employer, your phone downloads the part of the public list that starts with the same two letters.</p>
   </form>
 
   <section id="out" class="result" aria-live="polite"></section>
 
   <footer>
-    <p>This tool checks public government lists and common warning signs. It can't prove an offer is genuine: a scammer can use a real company's name. Always confirm through the company's own website, and never pay before you have a signed contract and a visa.</p>
+    <p>This tool checks public government lists and common warning signs. It can't prove an offer is genuine, because scammers use real companies' and agents' names. Always confirm with the company or agent yourself.</p>
     <p>To report an illegal agent, use <a href="https://madad.gov.in/" rel="noopener">MADAD</a> or <a href="https://emigrate.gov.in/" rel="noopener">eMigrate</a>. Rules last checked <span id="checked"></span>.</p>
   </footer>
 </main>
@@ -165,7 +170,8 @@ import { checkOffer, RULES_CHECKED } from './checker.js';
 const DATA = './offer-data/';
 const cache = new Map();
 const load = (p) => {
-  if (!cache.has(p)) cache.set(p, fetch(DATA + p).then((r) => { if (!r.ok) throw new Error(p + ' ' + r.status); return r.json(); }));
+  if (!cache.has(p)) cache.set(p, fetch(DATA + p).then((r) => { if (!r.ok) throw Object.assign(new Error(p + ' ' + r.status), { status: r.status }); return r.json(); })
+    .catch((e) => { cache.delete(p); throw e; }));   // let the next try download it again
   return cache.get(p);
 };
 load('meta.json').catch(() => {});
@@ -182,7 +188,7 @@ const syncCountry = () => {
 $('country').addEventListener('change', syncCountry);
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const LABEL = { red: 'Stop', amber: 'Check', ok: 'Found', info: 'Note' };
+const LABEL = { red: 'Stop', amber: 'Check', ok: 'Listed', info: 'Note' };
 
 function read() {
   const hasAgent = document.querySelector('input[name=hasAgent]:checked').value === 'yes';
@@ -192,27 +198,29 @@ function read() {
     country: $('country').value, company: $('company').value.trim(), jobTitle: $('jobTitle').value.trim(),
     website: $('website').value.trim(), senderEmail: $('senderEmail').value.trim(),
     salary: { amount: Number($('salary').value) || 0, currency: $('currency').value, period: $('period').value },
+    agentInvolved: hasAgent,
     agent: hasAgent ? { name: $('agentName').value, phone: $('agentPhone').value, email: $('agentEmail').value, licence: $('agentLicence').value } : {},
-    fee: Number($('fee').value) || 0, visaType: $('visaType').value, asked, text: $('text').value,
+    fee: $('fee').value, visaType: $('visaType').value, asked, text: $('text').value,
   };
 }
 
 function render(r, offer) {
-  const sug = r.employer && !r.employer.exact.length && !(r.employer.prefix || []).length && r.employer.close.length
-    ? `<p style="margin:0 0 4px;font-weight:600">Similar names on the register:</p><div class="suggest">${r.employer.close.map((e) => `<button type="button" class="ghost" data-name="${esc(e.name)}">${esc(e.name)}${e.town ? ' · ' + esc(e.town) : ''}</button>`).join('')}</div>` : '';
-  const verdictWord = { red: 'High risk', amber: 'Some warning signs', green: 'No warning signs found' }[r.verdict];
-  const share = `I checked a job offer${offer.company ? ' from ' + offer.company : ''} on Nextshore: "${verdictWord}". Before you pay anyone for a job abroad, check it free: ${location.href.split('#')[0]}`;
-  const dates = [r.dataAsOf.uk && `UK register ${r.dataAsOf.uk}`, r.dataAsOf.nl && `IND register ${r.dataAsOf.nl}`, r.dataAsOf.in && `MEA lists ${r.dataAsOf.in}`].filter(Boolean).join(' · ');
+  const similar = r.employer && !r.employer.exact.length ? r.employer.similar : [];
+  const sug = similar.length ? `<div class="panel"><h3>Is it one of these?</h3><div class="suggest">${similar.map((e) => `<button type="button" class="ghost" data-name="${esc(e.name)}">${esc(e.name)}${e.town ? ' · ' + esc(e.town) : ''}</button>`).join('')}</div></div>` : '';
+  const sub = { red: 'Keep the messages and any payment receipts. You may need them to report this.', amber: 'Each point below says what to do.', confirm: 'This doesn\'t prove the offer is real. Scammers use real names.', unknown: r.notChecked.length ? 'See what we couldn\'t check below.' : 'Add more details above and check again.' }[r.verdict];
+  const share = `Got a job offer abroad? Before you pay anyone, check the employer and agent on official government lists. It's free: ${location.href.split(/[?#]/)[0]}`;
+  const dates = [r.dataAsOf.uk && `UK list ${r.dataAsOf.uk}`, r.dataAsOf.nl && `Dutch list ${r.dataAsOf.nl}`, r.dataAsOf.in && `India's lists ${r.dataAsOf.in}`].filter(Boolean).join(' · ');
   $('out').innerHTML = `
-    <div class="verdict v-${r.verdict}" tabindex="-1" id="verdict"><h2>${esc(r.headline)}</h2><p>${r.findings.length} thing${r.findings.length === 1 ? '' : 's'} checked against official data.</p></div>
-    ${r.findings.map((f) => `<article class="finding f-${f.level}"><h3><span class="tag">${LABEL[f.level]}</span><span>${esc(f.title)}</span></h3><p>${esc(f.detail)}</p>${f.source ? `<a class="src" href="${esc(f.source.url)}" target="_blank" rel="noopener">Source: ${esc(f.source.label)}</a>` : ''}</article>`).join('')}
+    <div class="verdict v-${r.verdict}" tabindex="-1" id="verdict"><h2>${esc(r.headline)}</h2><p>${sub}</p></div>
     ${sug}
-    ${r.findings.length === 0 ? '<p>Add the employer name, the agent\'s details or paste their message to get a fuller check.</p>' : ''}
+    ${r.findings.map((f) => `<article class="finding f-${f.level}"><h3><span class="tag">${LABEL[f.level]}</span><span>${esc(f.title)}</span></h3>${f.quote ? `<p class="quote">They wrote: “${esc(f.quote)}”</p>` : ''}<p>${esc(f.detail)}</p>${f.source ? `<a class="src" href="${esc(f.source.url)}" target="_blank" rel="noopener">Source: ${esc(f.source.label)}</a>` : ''}</article>`).join('')}
+    ${r.notChecked.length ? `<div class="panel" id="notchecked"><h3>What we couldn't check</h3><ul>${r.notChecked.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    <div class="panel"><h3>Do this next</h3><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>
     <div class="actions">
-      <a class="wa" href="https://wa.me/?text=${encodeURIComponent(share)}" target="_blank" rel="noopener">Share on WhatsApp</a>
+      <a class="wa" href="https://wa.me/?text=${encodeURIComponent(share)}" target="_blank" rel="noopener">Send this checker to someone</a>
       <button type="button" class="ghost" id="again">Check another offer</button>
     </div>
-    <p class="small">Data: ${esc(dates)}.</p>`;
+    <p class="small">Lists used: ${esc(dates)}.</p>`;
   $('out').querySelectorAll('[data-name]').forEach((b) => b.addEventListener('click', () => { $('company').value = b.dataset.name; $('f').requestSubmit(); }));
   $('again').addEventListener('click', () => { $('f').reset(); syncAgent(); $('out').innerHTML = ''; window.scrollTo({ top: 0, behavior: 'smooth' }); $('country').focus(); });
   $('verdict').focus({ preventScroll: true });
@@ -228,7 +236,7 @@ $('f').addEventListener('submit', async (e) => {
     render(await checkOffer(offer, load), offer);
   } catch (err) {
     console.error(err);
-    $('out').innerHTML = '<p class="err">We couldn\'t load the government lists just now. Check your connection and try again.</p>';
+    $('out').innerHTML = '<p class="err">We couldn\'t load the government lists. Check your connection and try again.</p>';
   } finally {
     btn.disabled = false; btn.textContent = 'Check this offer';
   }

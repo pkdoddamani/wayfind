@@ -8,7 +8,7 @@ Sources (all public, official):
 Usage:  python fetch_data.py [out_dir]      (default: ./data)
 Needs only the Python standard library. Run once a day at most.
 """
-import csv, html, io, json, os, re, shutil, sys, time, urllib.request
+import csv, html, io, json, os, re, shutil, sys, time, unicodedata, urllib.request
 from datetime import date
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -38,8 +38,10 @@ def get(url, tries=3):
 
 
 def norm(name):
-    s = html.unescape(name or "").lower().replace("&", " and ")
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    s = unicodedata.normalize("NFKD", html.unescape(name or ""))
+    s = re.sub(r"[\u0300-\u036f]", "", s).lower()
+    s = re.sub(r"['\u2019`]", "", s).replace("&", " and ")
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
     s = re.sub(r"\bnational health service\b", "nhs", s)
     return " ".join(w for w in s.split() if w not in STOP)
 
@@ -49,29 +51,58 @@ def shard_key(n):
     return k if len(k) == 2 else (k + "_")[:2] or "__"
 
 
+FAKE_PHONE = re.compile(r"^(\d)\1{9}$|^(1234567890|0123456789|9876543210|9876543221)$")
+
+
 def digits(s):
-    """All phone-like numbers in s, as their last 10 digits."""
+    """All phone-like numbers in s, as their last 10 digits. Must match phones() in checker.js."""
     out = set()
+
+    def emit(d):
+        p = d[-10:]
+        if len(p) == 10 and not FAKE_PHONE.match(p):
+            out.add(p)
+
     for m in re.findall(r"\+?\d[\d\s().\-]{7,}\d", s or ""):
         d = re.sub(r"\D", "", m)
-        if len(d) >= 10:
-            out.add(d[-10:])
+        if len(d) <= 13:
+            if len(d) >= 10:
+                emit(d)
+            continue
+        buf = ""  # several numbers run together
+        for tok in m.split():
+            t = re.sub(r"\D", "", tok)
+            if len(t) >= 10:
+                emit(t)
+                buf = ""
+            else:
+                buf += t
+                if len(buf) >= 10:
+                    if len(buf) <= 13:
+                        emit(buf)
+                    buf = ""
     return sorted(out)
 
 
 def emails(s):
-    return sorted({e.lower().rstrip(".") for e in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", s or "")})
+    found = re.findall(r"[\w.+-]+@(?:[\w-]+\.)+[a-zA-Z]{2,}", s or "")
+    return sorted({re.sub(r"(gmail|yahoo|hotmail)\.com\w+$", r"\1.com", e.lower()) for e in found})
 
 
-FREE_MAIL = {"gmail.com", "yahoo.com", "yahoo.co.in", "hotmail.com", "outlook.com", "rediffmail.com", "ymail.com", "live.com", "icloud.com", "aol.com", "protonmail.com", "zoho.com"}
+# Free mail, shared sites and placeholders: two agents sharing one of these have nothing in common.
+JUNK = {"gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.co.uk", "yahoo.in", "hotmail.com", "hotmail.co.uk", "outlook.com",
+        "outlook.in", "rediffmail.com", "rediff.com", "ymail.com", "live.com", "live.in", "icloud.com", "aol.com", "protonmail.com", "proton.me",
+        "zoho.com", "zohomail.in", "mail.com", "gmx.com", "yandex.com", "consultant.com", "gmail.co", "vsnl.net", "msn.com"}
+SHARED = re.compile(r"(^|\.)(gov\.in|nic\.in|facebook\.com|instagram\.com|linkedin\.com|google\.com|whatsapp\.com|wa\.me|t\.me|youtube\.com|"
+                    r"blogspot\.com|wixsite\.com|wordpress\.com|business\.site|indiamart\.com|justdial\.com|abc\.com|abcdx\.com|safescrypt\.com|e-mudhra\.com)$")
 
 
 def domain_of(url_or_email):
-    s = (url_or_email or "").lower().strip()
-    s = s.split("@")[-1]
-    s = re.sub(r"^https?://", "", s).split("/")[0]
+    s = (url_or_email or "").lower().strip().split("@")[-1]
+    s = re.split(r"[/?#:]", re.sub(r"^https?://", "", s))[0]
     s = re.sub(r"^www\.", "", s)
-    return "" if not s or s in FREE_MAIL or "." not in s else s
+    ok = re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", s)
+    return "" if not ok or s in JUNK or SHARED.search(s) else s
 
 
 def write(path, obj):
@@ -93,6 +124,9 @@ def sharded(prefix, rows):
     return len(shards)
 
 
+TRADING = re.compile(r"\s+(?:t/as?|t\.a\.?|trading as)\s+", re.I)
+
+
 def uk():
     page = get(UK_PAGE).decode("utf-8", "replace")
     url = re.search(r"https://assets\.publishing\.service\.gov\.uk/[^\"]+\.csv", page).group(0)
@@ -112,10 +146,14 @@ def uk():
     ratings = sorted({x for o in orgs.values() for x in o["rating"]})
     rows = []
     for o in orgs.values():
-        n = norm(o["name"]) or o["name"].lower()
-        rows.append((n, [o["name"], o["town"], [ratings.index(x) for x in sorted(o["rating"])], [routes.index(x) for x in sorted(o["routes"])]]))
+        rec = [o["name"], o["town"], [ratings.index(x) for x in sorted(o["rating"])], [routes.index(x) for x in sorted(o["routes"])]]
+        # "X Limited t/a Y" must be findable under both names
+        for key in {shard_key(norm(p) or p.lower()): norm(p) or p.lower() for p in TRADING.split(o["name"]) if p.strip()}.values():
+            rows.append((key, rec))
+    if len(orgs) < 50000:
+        raise RuntimeError(f"UK register looks wrong: only {len(orgs)} employers")
     shards = sharded("uk", rows)
-    return {"source": url, "page": UK_PAGE, "asOf": as_of, "orgs": len(rows), "shards": shards, "routes": routes, "ratings": ratings}
+    return {"source": url, "page": UK_PAGE, "asOf": as_of, "orgs": len(orgs), "shards": shards, "routes": routes, "ratings": ratings}
 
 
 def nl():
@@ -162,6 +200,8 @@ def india():
             "domains": sorted({d for d in [domain_of(e) for e in es] + [domain_of(w) for w in re.findall(r"www\.[\w.-]+", addr)] if d}),
             "complaints": r.get("GrievanceCount") or 0,
         })
+    if len(agents) < 1500 or len(illegal) < 2000:
+        raise RuntimeError(f"MEA lists look wrong: {len(agents)} agents, {len(illegal)} illegal")
     write("in/agents.json", agents)
     write("in/illegal.json", illegal)
     active = sum(1 for a in agents if a["status"].lower() == "active")
@@ -170,6 +210,7 @@ def india():
 
 
 def main():
+    failed = []
     meta = {"built": date.today().isoformat(), "stop": sorted(STOP)}
     for key, fn in (("uk", uk), ("nl", nl), ("in", india)):
         print(f"{key} ...", flush=True)
@@ -178,11 +219,14 @@ def main():
             print(f"  ok {json.dumps({k: v for k, v in meta[key].items() if k not in ('routes', 'ratings', 'source')})}")
         except Exception as e:  # keep last good data for this source
             print(f"  FAILED {key}: {e}")
+            failed.append(key)
             old = os.path.join(OUT, "meta.json")
             if os.path.exists(old):
                 meta[key] = json.load(open(old, encoding="utf-8")).get(key)
     write("meta.json", meta)
     print("done ->", OUT)
+    if failed:  # last good data is kept; exit non-zero so the GitHub job can email the owner
+        sys.exit("FAILED: " + ", ".join(failed))
 
 
 if __name__ == "__main__":
